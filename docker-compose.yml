@@ -1,0 +1,199 @@
+version: '3.8'
+
+services:
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.7.1
+    hostname: zookeeper
+    container_name: compliance-zookeeper
+    ports:
+      - "2181:2181"
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    networks:
+      - compliance-network
+
+  kafka:
+    image: confluentinc/cp-kafka:7.7.1
+    hostname: kafka
+    container_name: compliance-kafka
+    depends_on:
+      - zookeeper
+    ports:
+      - "9092:9092"
+      - "9101:9101"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: 'zookeeper:2181'
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_JMX_PORT: 9101
+      KAFKA_JMX_HOSTNAME: localhost
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'true'
+      KAFKA_DELETE_TOPIC_ENABLE: 'true'
+    networks:
+      - compliance-network
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.1
+    hostname: clickhouse
+    container_name: compliance-clickhouse
+    ports:
+      - "8123:8123"
+      - "9000:9000"
+    environment:
+      CLICKHOUSE_DB: compliance_db
+      CLICKHOUSE_USER: compliance_user
+      CLICKHOUSE_PASSWORD: compliance_pass
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+      - ./config/clickhouse/init:/docker-entrypoint-initdb.d
+    networks:
+      - compliance-network
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+
+  compliance-poc:
+    build:
+      context: ./src
+      dockerfile: Dockerfile
+    container_name: compliance-poc
+    depends_on:
+      - kafka
+      - clickhouse
+    ports:
+      - "8080:8080"
+    environment:
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      SPRING_DATASOURCE_URL: jdbc:clickhouse://clickhouse:8123/compliance_db
+      SPRING_DATASOURCE_USERNAME: compliance_user
+      SPRING_DATASOURCE_PASSWORD: compliance_pass
+      SPRING_PROFILES_ACTIVE: docker
+      COMPLIANCE_KAFKA_TOPIC: compliance-events
+      COMPLIANCE_BATCH_SIZE: 100
+      COMPLIANCE_FLUSH_INTERVAL: 5000
+    networks:
+      - compliance-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/actuator/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Kafka UI for monitoring
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: compliance-kafka-ui
+    depends_on:
+      - kafka
+    ports:
+      - "8090:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: compliance-cluster
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
+      KAFKA_CLUSTERS_0_ZOOKEEPER: zookeeper:2181
+    networks:
+      - compliance-network
+    restart: unless-stopped
+
+  # ClickHouse client for database management
+  clickhouse-client:
+    image: clickhouse/clickhouse-client:25.1
+    container_name: compliance-clickhouse-client
+    depends_on:
+      - clickhouse
+    environment:
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: 9000
+      CLICKHOUSE_USER: compliance_user
+      CLICKHOUSE_PASSWORD: compliance_pass
+    networks:
+      - compliance-network
+    profiles:
+      - tools
+
+  # Grafana for visualization
+  grafana:
+    image: grafana/grafana:latest
+    container_name: compliance-grafana
+    depends_on:
+      - clickhouse
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_DATABASE_TYPE: clickhouse
+      GF_DATABASE_HOST: clickhouse
+      GF_DATABASE_PORT: 8123
+      GF_DATABASE_NAME: compliance_db
+      GF_DATABASE_USER: compliance_user
+      GF_DATABASE_PASSWORD: compliance_pass
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./config/grafana/dashboards:/etc/grafana/provisioning/dashboards
+      - ./config/grafana/datasources:/etc/grafana/provisioning/datasources
+    networks:
+      - compliance-network
+    profiles:
+      - monitoring
+
+  # Prometheus for metrics collection
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: compliance-prometheus
+    depends_on:
+      - compliance-poc
+    ports:
+      - "9090:9090"
+    volumes:
+      - prometheus_data:/prometheus
+      - ./config/prometheus.yml:/etc/prometheus/prometheus.yml
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/etc/prometheus/console_libraries'
+      - '--web.console.templates=/etc/prometheus/consoles'
+      - '--storage.tsdb.retention.time=200h'
+      - '--web.enable-lifecycle'
+    networks:
+      - compliance-network
+    profiles:
+      - monitoring
+
+  # Nginx reverse proxy
+  nginx:
+    image: nginx:alpine
+    container_name: compliance-nginx
+    depends_on:
+      - compliance-poc
+      - grafana
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./config/nginx/nginx.conf:/etc/nginx/nginx.conf
+      - ./config/nginx/ssl:/etc/nginx/ssl
+    networks:
+      - compliance-network
+    profiles:
+      - production
+
+networks:
+  compliance-network:
+    driver: bridge
+
+volumes:
+  clickhouse_data:
+    driver: local
+  grafana_data:
+    driver: local
+  prometheus_data:
+    driver: local

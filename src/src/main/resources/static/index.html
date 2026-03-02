@@ -1,0 +1,576 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Compliance POC - Real-Time Dashboard</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>
+    <style>
+        body { background: #0f1117; color: #e0e0e0; font-family: 'Segoe UI', sans-serif; }
+        .header {
+            background: linear-gradient(135deg, #1a1f2e, #2d3748);
+            padding: 16px 24px;
+            border-bottom: 1px solid #2d3748;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+        .header h4 { margin: 0; font-weight: 700; color: #63b3ed; }
+        .live-badge {
+            background: #22c55e;
+            color: white;
+            padding: 4px 12px;
+            border-radius: 20px;
+            font-size: 12px;
+            font-weight: 600;
+            animation: pulse 2s infinite;
+        }
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+        .form-card {
+            background: #1a1f2e;
+            border: 1px solid #2d3748;
+            border-radius: 12px;
+            padding: 24px;
+        }
+        .chart-card {
+            background: #1a1f2e;
+            border: 1px solid #2d3748;
+            border-radius: 12px;
+            padding: 16px;
+            height: 300px;
+        }
+        .stat-card {
+            background: linear-gradient(135deg, #1e2a3a, #2d3748);
+            border: 1px solid #3d4f66;
+            border-radius: 10px;
+            padding: 16px;
+            text-align: center;
+        }
+        .stat-value { font-size: 32px; font-weight: 700; }
+        .stat-label { font-size: 12px; color: #94a3b8; text-transform: uppercase; }
+        .form-label { color: #94a3b8; font-size: 13px; font-weight: 600; }
+        .form-control, .form-select {
+            background: #0f1117;
+            border: 1px solid #2d3748;
+            color: #e0e0e0;
+            border-radius: 8px;
+        }
+        .form-control:focus, .form-select:focus {
+            background: #0f1117;
+            border-color: #63b3ed;
+            color: #e0e0e0;
+            box-shadow: 0 0 0 2px rgba(99,179,237,0.2);
+        }
+        .form-select option { background: #1a1f2e; }
+        .btn-submit {
+            background: linear-gradient(135deg, #3b82f6, #1d4ed8);
+            border: none;
+            border-radius: 8px;
+            padding: 10px 24px;
+            font-weight: 600;
+            width: 100%;
+            color: white;
+        }
+        .btn-submit:hover { background: linear-gradient(135deg, #2563eb, #1e40af); color: white; }
+        .toast-container { position: fixed; bottom: 24px; right: 24px; z-index: 9999; }
+        .section-title {
+            font-size: 13px;
+            font-weight: 700;
+            color: #63b3ed;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            margin-bottom: 16px;
+        }
+        .refresh-info { font-size: 11px; color: #4a5568; }
+    </style>
+</head>
+<body>
+
+<!-- Header -->
+<div class="header">
+    <div>
+        <h4>🏦 Compliance Monitoring POC</h4>
+        <small style="color: #4a5568;">Kafka + ClickHouse + ECharts Real-Time Dashboard</small>
+    </div>
+    <div class="d-flex align-items-center gap-3">
+        <span class="refresh-info" id="lastUpdated">Last updated: --</span>
+        <span class="live-badge">● LIVE</span>
+    </div>
+</div>
+
+<div class="container-fluid p-3">
+    <div class="row g-3">
+
+        <!-- LEFT: Form Panel -->
+        <div class="col-lg-3">
+            <div class="form-card">
+                <div class="section-title">📋 Submit Compliance Event</div>
+                <form id="complianceForm">
+                    <div class="mb-3">
+                        <label class="form-label">Branch Code *</label>
+                        <input type="text" class="form-control" id="branchCode"
+                               placeholder="e.g. BR001" required>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label">Branch Name *</label>
+                        <input type="text" class="form-control" id="branchName"
+                               placeholder="e.g. IOB-Chennai" required>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label">Level *</label>
+                        <select class="form-select" id="level" required>
+                            <option value="">-- Select Level --</option>
+                            <option value="BRANCH">BRANCH</option>
+                            <option value="ZONE">ZONE</option>
+                            <option value="AO">AO</option>
+                            <option value="HO">HO</option>
+                        </select>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label">Action *</label>
+                        <select class="form-select" id="action" required>
+                            <option value="">-- Select Action --</option>
+                            <option value="MAKER">MAKER</option>
+                            <option value="CHECKER">CHECKER</option>
+                        </select>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label">Status *</label>
+                        <select class="form-select" id="status" required>
+                            <option value="">-- Select Status --</option>
+                            <option value="PENDING">PENDING</option>
+                            <option value="APPROVED">APPROVED</option>
+                            <option value="REJECTED">REJECTED</option>
+                        </select>
+                    </div>
+                    <div class="mb-4">
+                        <label class="form-label">Observation Count *</label>
+                        <input type="number" class="form-control" id="auditedAcctObsCnt"
+                               placeholder="e.g. 5" min="0" required>
+                    </div>
+                    <button type="submit" class="btn btn-submit" id="submitBtn">
+                        🚀 Send to Kafka
+                    </button>
+                </form>
+
+                <!-- Alert -->
+                <div id="alertBox" class="mt-3" style="display:none;"></div>
+
+                <!-- Event Log -->
+                <div class="mt-4">
+                    <div class="section-title">📡 Event Log</div>
+                    <div id="eventLog"
+                         style="max-height:200px; overflow-y:auto; font-size:11px; color:#4a5568;">
+                        <p>No events yet...</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- RIGHT: Dashboard -->
+        <div class="col-lg-9">
+
+            <!-- Stat Cards -->
+            <div class="row g-3 mb-3">
+                <div class="col-md-3">
+                    <div class="stat-card">
+                        <div class="stat-value" id="statTotal" style="color:#63b3ed;">0</div>
+                        <div class="stat-label">Total Events</div>
+                    </div>
+                </div>
+                <div class="col-md-3">
+                    <div class="stat-card">
+                        <div class="stat-value" id="statPending" style="color:#f59e0b;">0</div>
+                        <div class="stat-label">Pending</div>
+                    </div>
+                </div>
+                <div class="col-md-3">
+                    <div class="stat-card">
+                        <div class="stat-value" id="statApproved" style="color:#22c55e;">0</div>
+                        <div class="stat-label">Approved</div>
+                    </div>
+                </div>
+                <div class="col-md-3">
+                    <div class="stat-card">
+                        <div class="stat-value" id="statBranches" style="color:#a78bfa;">0</div>
+                        <div class="stat-label">Branches</div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Charts Row 1 -->
+            <div class="row g-3 mb-3">
+                <div class="col-md-8">
+                    <div class="chart-card">
+                        <div class="section-title">📊 Compliance by Level & Status</div>
+                        <div id="levelStatusChart"
+                             style="width:100%; height:230px;"></div>
+                    </div>
+                </div>
+                <div class="col-md-4">
+                    <div class="chart-card">
+                        <div class="section-title">🎯 Action Distribution</div>
+                        <div id="actionPieChart"
+                             style="width:100%; height:230px;"></div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Charts Row 2 -->
+            <div class="row g-3">
+                <div class="col-md-7">
+                    <div class="chart-card">
+                        <div class="section-title">🏢 Top Branches by Observations</div>
+                        <div id="topBranchesChart"
+                             style="width:100%; height:230px;"></div>
+                    </div>
+                </div>
+                <div class="col-md-5">
+                    <div class="chart-card">
+                        <div class="section-title">📈 Status Distribution</div>
+                        <div id="statusDonutChart"
+                             style="width:100%; height:230px;"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Toast Container -->
+<div class="toast-container" id="toastContainer"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+<script>
+// ==============================
+// ECharts Instances
+// ==============================
+const charts = {
+    levelStatus: echarts.init(document.getElementById('levelStatusChart')),
+    actionPie: echarts.init(document.getElementById('actionPieChart')),
+    topBranches: echarts.init(document.getElementById('topBranchesChart')),
+    statusDonut: echarts.init(document.getElementById('statusDonutChart'))
+};
+
+const COLORS = {
+    PENDING: '#f59e0b',
+    APPROVED: '#22c55e',
+    REJECTED: '#ef4444',
+    MAKER: '#63b3ed',
+    CHECKER: '#a78bfa',
+    BRANCH: '#38bdf8',
+    ZONE: '#34d399',
+    AO: '#fb923c',
+    HO: '#c084fc'
+};
+
+// ==============================
+// Form Submission
+// ==============================
+document.getElementById('complianceForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+
+    const btn = document.getElementById('submitBtn');
+    btn.disabled = true;
+    btn.innerHTML = '⏳ Sending...';
+
+    const payload = {
+        branchCode: document.getElementById('branchCode').value.trim(),
+        branchName: document.getElementById('branchName').value.trim(),
+        level: document.getElementById('level').value,
+        action: document.getElementById('action').value,
+        status: document.getElementById('status').value,
+        auditedAcctObsCnt: parseInt(document.getElementById('auditedAcctObsCnt').value)
+    };
+
+    try {
+        const res = await fetch('/api/compliance', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+
+        const data = await res.json();
+
+        if (data.success) {
+            showToast(`✅ Event sent: ${payload.branchCode} [${payload.level}/${payload.action}/${payload.status}]`, 'success');
+            addEventLog(payload);
+            document.getElementById('complianceForm').reset();
+            setTimeout(refreshDashboard, 3000);
+        } else {
+            showToast(`❌ Failed: ${data.message}`, 'danger');
+        }
+    } catch (err) {
+        showToast(`❌ Error: ${err.message}`, 'danger');
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = '🚀 Send to Kafka';
+    }
+});
+
+// ==============================
+// Dashboard Refresh
+// ==============================
+async function refreshDashboard() {
+    try {
+        const [summary, levelStatus, actionDist, topBranches, statusDist] =
+            await Promise.all([
+                fetch('/api/dashboard/summary').then(r => r.json()),
+                fetch('/api/dashboard/level-status').then(r => r.json()),
+                fetch('/api/dashboard/action-distribution').then(r => r.json()),
+                fetch('/api/dashboard/top-branches').then(r => r.json()),
+                fetch('/api/dashboard/status-distribution').then(r => r.json())
+            ]);
+
+        updateSummaryCards(summary);
+        updateLevelStatusChart(levelStatus);
+        updateActionPieChart(actionDist);
+        updateTopBranchesChart(topBranches);
+        updateStatusDonutChart(statusDist);
+
+        document.getElementById('lastUpdated').textContent =
+            `Last updated: ${new Date().toLocaleTimeString()}`;
+    } catch (err) {
+        console.error('Dashboard refresh failed:', err);
+    }
+}
+
+// ==============================
+// Update Summary Cards
+// ==============================
+function updateSummaryCards(data) {
+    document.getElementById('statTotal').textContent = data.totalEvents || 0;
+    document.getElementById('statPending').textContent = data.pending || 0;
+    document.getElementById('statApproved').textContent = data.approved || 0;
+    document.getElementById('statBranches').textContent = data.totalBranches || 0;
+}
+
+// ==============================
+// Chart: Level vs Status (Grouped Bar)
+// ==============================
+function updateLevelStatusChart(data) {
+    const levels = [...new Set(data.map(d => d.level))];
+    const statuses = ['PENDING', 'APPROVED', 'REJECTED'];
+
+    const series = statuses.map(status => ({
+        name: status,
+        type: 'bar',
+        barMaxWidth: 30,
+        itemStyle: { color: COLORS[status], borderRadius: [4, 4, 0, 0] },
+        data: levels.map(level => {
+            const row = data.find(d => d.level === level && d.status === status);
+            return row ? parseInt(row.total) : 0;
+        })
+    }));
+
+    charts.levelStatus.setOption({
+        backgroundColor: 'transparent',
+        tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+        legend: {
+            data: statuses,
+            textStyle: { color: '#94a3b8', fontSize: 11 },
+            bottom: 0
+        },
+        grid: { top: 10, bottom: 40, left: 40, right: 20 },
+        xAxis: {
+            type: 'category',
+            data: levels.length ? levels : ['No Data'],
+            axisLabel: { color: '#94a3b8', fontSize: 11 },
+            axisLine: { lineStyle: { color: '#2d3748' } }
+        },
+        yAxis: {
+            type: 'value',
+            axisLabel: { color: '#94a3b8', fontSize: 11 },
+            splitLine: { lineStyle: { color: '#1e2a3a' } }
+        },
+        series: series.length ? series : [{ type: 'bar', data: [] }]
+    });
+}
+
+// ==============================
+// Chart: Action Distribution (Pie)
+// ==============================
+function updateActionPieChart(data) {
+    const pieData = data.map(d => ({
+        name: d.action,
+        value: parseInt(d.total),
+        itemStyle: { color: COLORS[d.action] || '#888' }
+    }));
+
+    charts.actionPie.setOption({
+        backgroundColor: 'transparent',
+        tooltip: { trigger: 'item', formatter: '{b}: {c} ({d}%)' },
+        legend: {
+            bottom: 0,
+            textStyle: { color: '#94a3b8', fontSize: 11 }
+        },
+        series: [{
+            type: 'pie',
+            radius: ['40%', '70%'],
+            center: ['50%', '45%'],
+            data: pieData.length ? pieData : [
+                { name: 'No Data', value: 1, itemStyle: { color: '#2d3748' } }
+            ],
+            label: {
+                color: '#94a3b8',
+                fontSize: 11,
+                formatter: '{b}\n{c}'
+            }
+        }]
+    });
+}
+
+// ==============================
+// Chart: Top Branches (Horizontal Bar)
+// ==============================
+function updateTopBranchesChart(data) {
+    const names = data.map(d => d.branchName || d.branchCode).slice(0, 8);
+    const values = data.map(d => parseInt(d.totalObs)).slice(0, 8);
+
+    charts.topBranches.setOption({
+        backgroundColor: 'transparent',
+        tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+        grid: { top: 10, bottom: 20, left: 100, right: 20 },
+        xAxis: {
+            type: 'value',
+            axisLabel: { color: '#94a3b8', fontSize: 10 },
+            splitLine: { lineStyle: { color: '#1e2a3a' } }
+        },
+        yAxis: {
+            type: 'category',
+            data: names.length ? names : ['No Data'],
+            axisLabel: { color: '#94a3b8', fontSize: 10 },
+            axisLine: { lineStyle: { color: '#2d3748' } }
+        },
+        series: [{
+            type: 'bar',
+            barMaxWidth: 18,
+            itemStyle: {
+                borderRadius: [0, 4, 4, 0],
+                color: {
+                    type: 'linear', x: 0, y: 0, x2: 1, y2: 0,
+                    colorStops: [
+                        { offset: 0, color: '#1d4ed8' },
+                        { offset: 1, color: '#63b3ed' }
+                    ]
+                }
+            },
+            data: values.length ? values : [0],
+            label: {
+                show: true,
+                position: 'right',
+                color: '#94a3b8',
+                fontSize: 10
+            }
+        }]
+    });
+}
+
+// ==============================
+// Chart: Status Distribution (Donut)
+// ==============================
+function updateStatusDonutChart(data) {
+    const pieData = data.map(d => ({
+        name: d.status,
+        value: parseInt(d.total),
+        itemStyle: { color: COLORS[d.status] || '#888' }
+    }));
+
+    const total = pieData.reduce((s, d) => s + d.value, 0);
+
+    charts.statusDonut.setOption({
+        backgroundColor: 'transparent',
+        tooltip: { trigger: 'item', formatter: '{b}: {c} ({d}%)' },
+        legend: {
+            bottom: 0,
+            textStyle: { color: '#94a3b8', fontSize: 11 }
+        },
+        graphic: [{
+            type: 'text',
+            left: 'center',
+            top: '38%',
+            style: {
+                text: total || '0',
+                fontSize: 28,
+                fontWeight: 'bold',
+                fill: '#e0e0e0'
+            }
+        }, {
+            type: 'text',
+            left: 'center',
+            top: '53%',
+            style: {
+                text: 'TOTAL',
+                fontSize: 11,
+                fill: '#4a5568'
+            }
+        }],
+        series: [{
+            type: 'pie',
+            radius: ['50%', '75%'],
+            center: ['50%', '45%'],
+            data: pieData.length ? pieData : [
+                { name: 'No Data', value: 1, itemStyle: { color: '#2d3748' } }
+            ],
+            label: { show: false },
+            emphasis: {
+                itemStyle: {
+                    shadowBlur: 10,
+                    shadowOffsetX: 0,
+                    shadowColor: 'rgba(0,0,0,0.5)'
+                }
+            }
+        }]
+    });
+}
+
+// ==============================
+// Event Log
+// ==============================
+function addEventLog(payload) {
+    const log = document.getElementById('eventLog');
+    const time = new Date().toLocaleTimeString();
+    const entry = document.createElement('div');
+    entry.style.cssText = 'padding:4px 0; border-bottom:1px solid #1e2a3a; color:#94a3b8;';
+    entry.innerHTML = `<span style="color:#22c55e">${time}</span>
+        ${payload.branchCode} → ${payload.level}/${payload.action}
+        <span style="color:${COLORS[payload.status]}">${payload.status}</span>`;
+    log.insertBefore(entry, log.firstChild);
+    if (log.children.length > 20) log.removeChild(log.lastChild);
+}
+
+// ==============================
+// Toast Notifications
+// ==============================
+function showToast(message, type) {
+    const container = document.getElementById('toastContainer');
+    const id = 'toast_' + Date.now();
+    const bg = type === 'success' ? '#16a34a' : '#dc2626';
+    container.insertAdjacentHTML('beforeend', `
+        <div id="${id}" style="background:${bg}; color:white; padding:12px 20px;
+             border-radius:8px; margin-top:8px; font-size:13px;
+             box-shadow:0 4px 12px rgba(0,0,0,0.3); max-width:350px;">
+            ${message}
+        </div>`);
+    setTimeout(() => document.getElementById(id)?.remove(), 4000);
+}
+
+// ==============================
+// Resize Charts on Window Resize
+// ==============================
+window.addEventListener('resize', () => {
+    Object.values(charts).forEach(c => c.resize());
+});
+
+// ==============================
+// Auto Refresh Every 5 Seconds
+// ==============================
+refreshDashboard();
+setInterval(refreshDashboard, 5000);
+</script>
+</body>
+</html>
